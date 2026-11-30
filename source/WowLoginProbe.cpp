@@ -25,7 +25,8 @@ namespace
     constexpr ULONGLONG FastSampleDuration = 500;
 #ifdef WOW_LOGIN_REPAIR
     constexpr wchar_t LogName[] = L"WowLoginRepair-%lu.log";
-    constexpr char TraceName[] = "downloader watcher repair (callback only)";
+    constexpr char TraceName[] = "downloader watcher repair (callback, bounded retry)";
+    constexpr ULONGLONG RepairRetryWindowMs = 25;
 #else
     constexpr wchar_t LogName[] = L"WowLoginProbe-%lu.log";
     constexpr char TraceName[] = "downloader/dispatcher probe v2";
@@ -55,6 +56,7 @@ namespace
         WatchState AtRemove;
 #ifdef WOW_LOGIN_REPAIR
         WatcherRepairOutcome Repair = WatcherRepairOutcome::NotApplicable;
+        unsigned RepairAttempts = 0;
 #endif
     };
 
@@ -195,7 +197,21 @@ namespace
         }
 #ifdef WOW_LOGIN_REPAIR
         if (action == PollRemove && watch)
-            record.Repair = RepairDownloaderWatcher(ImageBase, *ActiveProfile, downloader, socket, watch);
+        {
+            // The native REMOVE transfers the current reference to its queue.
+            // Only retry before forwarding it, while that reference is still held.
+            ULONGLONG const deadline = GetTickCount64() + RepairRetryWindowMs;
+            do
+            {
+                ++record.RepairAttempts;
+                record.Repair = RepairDownloaderWatcher(ImageBase, *ActiveProfile, downloader, socket, watch);
+                if (record.Repair != WatcherRepairOutcome::Busy || GetTickCount64() >= deadline)
+                    break;
+
+                // RepairDownloaderWatcher has released any locks it acquired.
+                Sleep(1);
+            } while (GetTickCount64() < deadline);
+        }
 #endif
         SetLastError(saved);
         int const result = original(easy, socket, action, downloader, watch);
@@ -420,12 +436,18 @@ namespace
                     r.Result, r.QueueBefore, r.QueueAfter, r.AtRemove.State,
                     static_cast<unsigned long long>(r.AtRemove.Socket), static_cast<unsigned long long>(r.AtRemove.Event));
 #ifdef WOW_LOGIN_REPAIR
-                if (r.Repair != WatcherRepairOutcome::NotApplicable)
+                if (r.Repair != WatcherRepairOutcome::NotApplicable || r.RepairAttempts > 1)
                 {
-                    char const* result = r.Repair == WatcherRepairOutcome::Detached ? "detached" :
-                        (r.Repair == WatcherRepairOutcome::Busy ? "busy" : "guard-rejected");
-                    out.Line("repair tick=%llu watch=%p socket=0x%llX result=%s\r\n",
-                        r.Tick, r.Watch, static_cast<unsigned long long>(r.Socket), result);
+                    char const* result = "not-applicable";
+                    switch (r.Repair)
+                    {
+                        case WatcherRepairOutcome::Detached: result = "detached"; break;
+                        case WatcherRepairOutcome::Busy: result = "busy"; break;
+                        case WatcherRepairOutcome::GuardRejected: result = "guard-rejected"; break;
+                        case WatcherRepairOutcome::NotApplicable: break;
+                    }
+                    out.Line("repair tick=%llu watch=%p socket=0x%llX result=%s attempts=%u\r\n",
+                        r.Tick, r.Watch, static_cast<unsigned long long>(r.Socket), result, r.RepairAttempts);
                 }
 #endif
                 if (r.AtRemove.Address)
