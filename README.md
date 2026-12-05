@@ -88,6 +88,8 @@ This mode maintains the stock GlueXML `MAX_CHARACTERS_PER_REALM` value at 50
 instead of 16, using the client's UI thread. It leaves other nonstandard values
 alone. It does not add a selection cache, change character GUIDs, or replace
 the character-sorting logic. No executable or GlueXML file is rewritten.
+On both supported builds, the launcher applies the limit after GlueXML settles
+at startup or when returning from the world. The client handles roster refreshes.
 Restart WoW without `-50-chars` to return to the stock interface.
 
 The server must separately permit the additional characters. For example:

@@ -15,35 +15,39 @@ namespace
         unsigned Build;
         std::uintptr_t Execute;
         std::uintptr_t LuaState;
-        WowLogin::Signature Guards[3];
+        std::uintptr_t GlueScreenFlag;
+        std::uintptr_t ScriptDepth;
+        WowLogin::Signature Guards[4];
     };
 
     constexpr ScriptProfile ScriptProfiles[] =
     {
         {
-            26972, 0x1D2A60, 0x18C1348,
+            26972, 0x1D2A60, 0x18C1348, 0x18C128D, 0x18D65C8,
             {
                 { 0x1D2A60, "\x48\x89\x5C\x24\x08\x48\x89\x6C\x24\x10\x48\x89\x74\x24\x18\x57\x41\x56\x41\x57\x48\x83\xEC\x20" },
                 { 0x1D2A78, "\xFF\x05\x4A\x3B\x70\x01\x48\x8B\x3D\xC3\xE8\x6E\x01" },
-                { 0x4C96A0, "\x45\x33\xC0\x48\x8B\xD0\x48\x8B\xC8\xE8\xB2\x93\xD0\xFF" }
+                { 0x4C96A0, "\x45\x33\xC0\x48\x8B\xD0\x48\x8B\xC8\xE8\xB2\x93\xD0\xFF" },
+                { 0x1CFB20, "\x0F\xB6\x05\x66\x17\x6F\x01\xC3" }
             }
         },
         {
-            26365, 0x1C45D0, 0x18B9348,
+            26365, 0x1C45D0, 0x18B9348, 0x18B928D, 0x18CE5C8,
             {
                 { 0x1C45D0, "\x48\x89\x5C\x24\x08\x48\x89\x6C\x24\x10\x48\x89\x74\x24\x18\x57\x41\x56\x41\x57\x48\x83\xEC\x20" },
                 { 0x1C45E8, "\xFF\x05\xDA\x9F\x70\x01\x48\x8B\x3D\x53\x4D\x6F\x01" },
-                { 0x4BD7F0, "\x45\x33\xC0\x48\x8B\xD0\x48\x8B\xC8\xE8\xD2\x6D\xD0\xFF" }
+                { 0x4BD7F0, "\x45\x33\xC0\x48\x8B\xD0\x48\x8B\xC8\xE8\xD2\x6D\xD0\xFF" },
+                { 0x1C1600, "\x0F\xB6\x05\x86\x7C\x6F\x01\xC3" }
             }
         }
     };
 
+    constexpr ULONGLONG GlueSettleMs = 750;
+
     // Touch only the stock GlueXML limit. Existing nonstandard limits are left alone.
     constexpr char LimitScript[] =
         "if MAX_CHARACTERS_PER_REALM==16 and type(CharacterSelect_OnLoad)=='function' "
-        "and type(UpdateCharacterList)=='function' then "
-        "MAX_CHARACTERS_PER_REALM=50 "
-        "if CharacterSelect and CharacterSelect:IsShown() then UpdateCharacterList() end end";
+        "then MAX_CHARACTERS_PER_REALM=50 end";
 
     using ExecuteScript = void (*)(char const*, char const*, void*);
 
@@ -59,6 +63,9 @@ namespace
     HANDLE Ready = nullptr;
     std::uintptr_t Image = 0;
     ScriptProfile const* Profile = nullptr;
+    std::uintptr_t ObservedGlueState = 0;
+    ULONGLONG GlueObservedAt = 0;
+    bool AppliedInGlue = false;
 
     bool ReadBytes(std::uintptr_t address, void* result, SIZE_T size)
     {
@@ -73,6 +80,36 @@ namespace
             if (guard.Bytes.size() > sizeof(bytes) || !ReadBytes(image + guard.Rva, bytes, guard.Bytes.size()) ||
                 std::memcmp(bytes, guard.Bytes.data(), guard.Bytes.size()) != 0)
                 return false;
+        return true;
+    }
+
+    bool ReadyToApplyInGlue(std::uintptr_t state)
+    {
+        unsigned char glueScreen = 0;
+        // IsOnGlueScreen reads the flag set by the client when it enters or leaves GlueXML.
+        if (!state || !ReadBytes(Image + Profile->GlueScreenFlag, &glueScreen, sizeof(glueScreen)) || glueScreen != 1)
+        {
+            ObservedGlueState = 0;
+            return false;
+        }
+
+        ULONGLONG const now = GetTickCount64();
+        if (ObservedGlueState != state)
+        {
+            ObservedGlueState = state;
+            GlueObservedAt = now;
+            AppliedInGlue = false;
+            return false;
+        }
+        if (AppliedInGlue || now - GlueObservedAt < GlueSettleMs)
+            return false;
+
+        // The window can pump messages while FrameScript is already executing.
+        LONG depth = 0;
+        if (!ReadBytes(Image + Profile->ScriptDepth, &depth, sizeof(depth)) || depth)
+            return false;
+
+        AppliedInGlue = true;
         return true;
     }
 
@@ -104,11 +141,11 @@ namespace
             return;
 
         std::uintptr_t state = 0;
-        if (ReadBytes(Image + Profile->LuaState, &state, sizeof(state)) && state)
-        {
-            // This callback runs on the game's window/UI thread, never on the loader thread.
+        if (!ReadBytes(Image + Profile->LuaState, &state, sizeof(state)))
+            state = 0;
+        // Apply once after a stable switch to GlueXML. The client refreshes its own character list.
+        if (ReadyToApplyInGlue(state))
             reinterpret_cast<ExecuteScript>(Image + Profile->Execute)(LimitScript, "JirokyCharacterLimit", nullptr);
-        }
         SetLastError(savedError);
     }
 

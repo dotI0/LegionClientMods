@@ -28,11 +28,16 @@ cl.exe /nologo /std:c++17 /W4 /EHsc /O2 /MT "%SRC%Loader.cpp" "%SRC%Cache.cpp" c
 if errorlevel 1 goto failed
 cl.exe /nologo /std:c++17 /W4 /EHsc /O2 /MT /DWOW_LOGIN_REPAIR /LD "%SRC%WowLoginProbe.cpp" "%SRC%WatcherRepair.cpp" "%SRC%CharacterLimit.cpp" user32.lib /link /OUT:WowLoginRepair.dll
 if errorlevel 1 goto failed
-copy /Y "WowLoginRepair.dll" "%PACKAGE%\WowLoginRepair.dll" >nul || goto failed
-copy /Y "StartWoWWithLoginFix.exe" "%PACKAGE%\StartWoWWithLoginFix.exe" >nul || goto failed
+copy /Y "WowLoginRepair.dll" "%PACKAGE%\WowLoginRepair.dll" >nul || goto package_failed
+copy /Y "StartWoWWithLoginFix.exe" "%PACKAGE%\StartWoWWithLoginFix.exe" >nul || goto package_failed
+echo Built files in "%PACKAGE%"
 
 popd
 exit /b 0
+
+:package_failed
+echo Could not copy the built files to "%PACKAGE%".
+echo The built files are available in "%WORK%".
 
 :failed
 popd
