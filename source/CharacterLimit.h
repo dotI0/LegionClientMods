@@ -7,6 +7,7 @@ namespace WowLogin
 {
     inline constexpr std::uintptr_t LogOption = 1;
     inline constexpr std::uintptr_t FiftyCharactersOption = 2;
+    inline constexpr std::uintptr_t RememberPasswordOption = 4;
     inline constexpr DWORD CharacterLimitFailure = 0x100;
 
     enum class CharacterLimitResult : DWORD
@@ -18,8 +19,9 @@ namespace WowLogin
         HookFailed = 4,
         PostFailed = 5,
         TimerFailed = 6,
-        TimedOut = 7
+        TimedOut = 7,
+        PasswordUnsupported = 8
     };
 
-    CharacterLimitResult EnableFiftyCharacterSlots(std::uintptr_t image, unsigned build, HMODULE module);
+    CharacterLimitResult EnableGlueOptions(std::uintptr_t image, unsigned build, HMODULE module, std::uintptr_t flags);
 }

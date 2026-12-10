@@ -34,10 +34,11 @@ No client executable, credentials, logs, or server files are included.
 
 ## Start
 
-- Keep `StartWoWWithLoginFix.exe` and `WowLoginRepair.dll` together. The
+- Keep `LegionClientModsLauncher.exe` and `LegionClientMods.dll` together. The
   launcher looks for `Wow-64.exe` next to itself or one directory above. If
   neither is found, it asks you to select the client executable. WoW starts
   with its own directory as the working directory.
+  Update existing shortcuts and launch scripts to use the new launcher name.
 - By default, the launcher leaves the cache alone, uses no priority override,
   passes no extra WoW arguments, and writes no log.
 - Start `Wow-64.exe` normally to play without the fix. Neither the original
@@ -62,6 +63,10 @@ No client executable, credentials, logs, or server files are included.
   **7.3.5.26972** or **7.3.5.26365**. Requires the matching server-side support
   described below.
   This option does not enable logging and is not passed to WoW.
+- `-remember-password`: Enable password autofill for the selected client. The
+  launcher asks for your WoW login when there is no saved login for the portal
+  in `WTF/Config.wtf`.
+- `-forget-password`: Delete the saved login for the selected client and exit.
 - `--client "path\to\Wow-64.exe"`: Select a client executable explicitly,
   including one with a different filename.
 
@@ -70,11 +75,26 @@ given. Quote arguments containing spaces. Launcher options can be mixed with
 WoW arguments; everything after `--` is passed to WoW as-is.
 
 ```cmd
-StartWoWWithLoginFix.exe
-StartWoWWithLoginFix.exe -console -high -log -clear-cache
-StartWoWWithLoginFix.exe --client "D:\Games\Legion\Wow-Test.exe" -log -- -console
-StartWoWWithLoginFix.exe -50-chars -log
+LegionClientModsLauncher.exe
+LegionClientModsLauncher.exe -console -high -log -clear-cache
+LegionClientModsLauncher.exe --client "D:\Games\Legion\Wow-Test.exe" -log -- -console
+LegionClientModsLauncher.exe -50-chars -log
 ```
+
+## Remember a password
+
+Run `LegionClientModsLauncher.exe -remember-password` and enter your WoW account
+and password in the Windows prompt. The launcher writes `LegionClientMods.login`
+next to the selected client executable. That directory must be writable and its
+`WTF/Config.wtf` must specify a portal. Windows DPAPI protects the file under
+your Windows user account. Run with `-remember-password` on subsequent launches
+to fill the login screen when it appears, then click Log In yourself. It also
+fills the screen when you return from character selection or after a disconnect.
+
+The portal must match and the account field must be empty or match the saved
+account. A filled password field takes precedence. To change the saved login,
+run with `-forget-password` and then start with `-remember-password` again.
+Keep the login file on the machine where you created it.
 
 ## Optional 50-character mode
 

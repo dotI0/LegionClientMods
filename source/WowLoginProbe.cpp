@@ -70,6 +70,11 @@ namespace
     std::uintptr_t ImageBase = 0;
     WowLogin::ClientProfile const* ActiveProfile = nullptr;
     HANDLE Wake = nullptr;
+#ifdef WOW_LOGIN_REPAIR
+    enum class CameraRecoveryStatus { Pending, Active, Unavailable };
+    std::atomic<CameraRecoveryStatus> CameraRecovery{ CameraRecoveryStatus::Pending };
+    std::atomic<unsigned> CameraFallbacks{ 0 };
+#endif
 
     bool ReadBytes(std::uintptr_t address, void* result, SIZE_T size)
     {
@@ -83,6 +88,73 @@ namespace
     {
         return ReadBytes(address, &result, sizeof(result));
     }
+
+#ifdef WOW_LOGIN_REPAIR
+    LONG CALLBACK RecoverCameraUpdate(EXCEPTION_POINTERS* info)
+    {
+        EXCEPTION_RECORD const& fault = *info->ExceptionRecord;
+        CONTEXT& context = *info->ContextRecord;
+        if (fault.ExceptionCode != EXCEPTION_ACCESS_VIOLATION ||
+            (fault.ExceptionFlags & EXCEPTION_NONCONTINUABLE) ||
+            fault.NumberParameters != 2 || fault.ExceptionInformation[0] != 0 ||
+            CameraRecovery.load(std::memory_order_acquire) != CameraRecoveryStatus::Active)
+            return EXCEPTION_CONTINUE_SEARCH;
+
+        constexpr std::uintptr_t CameraFlagsOffset = 0x24;
+        constexpr std::uintptr_t ParentMatrixOffset = 0x20;
+        constexpr std::uintptr_t FallbackOffset = 0x31;
+        constexpr DWORD64 OverrideFlag = 0x1000;
+        WowLogin::CameraUpdateProfile const& camera = ActiveProfile->CameraUpdate;
+        std::uintptr_t const flagRead = ImageBase + camera.FlagRead;
+        if (context.Rip != flagRead || fault.ExceptionAddress != reinterpret_cast<void const*>(flagRead) ||
+            fault.ExceptionInformation[1] != context.Rax + CameraFlagsOffset || context.Rcx != OverrideFlag ||
+            static_cast<DWORD>(context.Rbp) != 0)
+            return EXCEPTION_CONTINUE_SEARCH;
+
+        // Both builds test the camera override flag before using the parent transform.
+        constexpr std::array<unsigned char, 19> FlagPath = {
+            0x48, 0x8B, 0x41, 0x10, 0xB9, 0x00, 0x10, 0x00, 0x00, 0x66,
+            0x85, 0x48, 0x24, 0x49, 0x8B, 0x40, 0x20, 0x74, 0x27
+        };
+        constexpr std::array<unsigned char, 9> FallbackPath = {
+            0x48, 0x89, 0x42, 0x68, 0x48, 0x85, 0xC0, 0x74, 0x1E
+        };
+        struct CameraDescriptor
+        {
+            std::uintptr_t Vtable;
+            DWORD Id;
+            DWORD Unknown;
+            std::uintptr_t Data;
+        };
+
+        std::array<unsigned char, FlagPath.size()> flagCode;
+        std::array<unsigned char, FallbackPath.size()> fallbackCode;
+        std::array<unsigned char, 0x2C> parentMatrix;
+        CameraDescriptor descriptor{};
+        MEMORY_BASIC_INFORMATION output{};
+        std::uintptr_t caller = 0, parent = 0;
+        std::uintptr_t const fallback = flagRead + FallbackOffset;
+        DWORD const lastError = GetLastError();
+        bool const matches = Read(context.Rsp, caller) && caller == ImageBase + camera.ReturnAddress &&
+            Read(flagRead - 9, flagCode) && flagCode == FlagPath &&
+            Read(fallback, fallbackCode) && fallbackCode == FallbackPath &&
+            Read(context.Rsi, descriptor) && descriptor.Vtable == ImageBase + camera.DescriptorVtable &&
+            descriptor.Data == context.Rax &&
+            Read(context.R8 + ParentMatrixOffset, parent) && parent && Read(parent, parentMatrix) &&
+            VirtualQuery(reinterpret_cast<void const*>(context.Rdx), &output, sizeof(output)) &&
+            output.State == MEM_COMMIT && output.Protect == PAGE_READWRITE && output.RegionSize >= 0x70 &&
+            context.Rdx - reinterpret_cast<std::uintptr_t>(output.BaseAddress) <= output.RegionSize - 0x70;
+        SetLastError(lastError);
+        if (!matches)
+            return EXCEPTION_CONTINUE_SEARCH;
+
+        // Resume at the original fallback with the verified parent matrix.
+        context.Rax = parent;
+        context.Rip = fallback;
+        CameraFallbacks.fetch_add(1, std::memory_order_relaxed);
+        return EXCEPTION_CONTINUE_EXECUTION;
+    }
+#endif
 
     template<std::size_t N>
     bool MatchesGuards(std::uintptr_t base, WowLogin::Signature const (&guards)[N])
@@ -415,6 +487,9 @@ namespace
         bool dispatcherSeen = false;
         ULONGLONG nextSample = 0;
         ULONGLONG fastUntil = 0;
+#ifdef WOW_LOGIN_REPAIR
+        bool cameraStatusLogged = false;
+#endif
         while (Running.load(std::memory_order_relaxed) && out.Count < FileCapacity)
         {
             Record batch[BufferCapacity];
@@ -424,6 +499,17 @@ namespace
             Buffered = 0;
             ReleaseSRWLockExclusive(&BufferLock);
 
+#ifdef WOW_LOGIN_REPAIR
+            auto const cameraStatus = CameraRecovery.load(std::memory_order_relaxed);
+            if (!cameraStatusLogged && cameraStatus != CameraRecoveryStatus::Pending)
+            {
+                out.Line("camera recovery=%s\r\n",
+                    cameraStatus == CameraRecoveryStatus::Active ? "active" : "unavailable");
+                cameraStatusLogged = true;
+            }
+            if (unsigned const recoveries = CameraFallbacks.exchange(0, std::memory_order_relaxed))
+                out.Line("camera fallback tick=%llu count=%u\r\n", GetTickCount64(), recoveries);
+#endif
             unsigned const dropped = Dropped.exchange(0, std::memory_order_relaxed);
             if (dropped)
                 out.Line("dropped=%u\r\n", dropped);
@@ -542,7 +628,7 @@ namespace
 extern "C" __declspec(dllexport) DWORD WINAPI WowLoginRepairStartV2(void* options)
 {
     auto const flags = reinterpret_cast<std::uintptr_t>(options);
-    if (flags & ~(WowLogin::LogOption | WowLogin::FiftyCharactersOption))
+    if (flags & ~(WowLogin::LogOption | WowLogin::FiftyCharactersOption | WowLogin::RememberPasswordOption))
         return 11;
     if (Started.load())
         return 2;
@@ -605,9 +691,14 @@ extern "C" __declspec(dllexport) DWORD WINAPI WowLoginRepairStartV2(void* option
             SetEvent(Wake);
         return 8;
     }
-    if (flags & WowLogin::FiftyCharactersOption)
+#ifdef WOW_LOGIN_REPAIR
+    // Keep the native vectored handlers ahead of this fallback. The DLL is pinned above.
+    CameraRecovery.store(AddVectoredExceptionHandler(0, RecoverCameraUpdate) ?
+        CameraRecoveryStatus::Active : CameraRecoveryStatus::Unavailable, std::memory_order_release);
+#endif
+    if (flags & (WowLogin::FiftyCharactersOption | WowLogin::RememberPasswordOption))
     {
-        auto const result = WowLogin::EnableFiftyCharacterSlots(base, profile->Build, module);
+        auto const result = WowLogin::EnableGlueOptions(base, profile->Build, module, flags);
         if (result != WowLogin::CharacterLimitResult::Active)
             return WowLogin::CharacterLimitFailure | static_cast<DWORD>(result);
     }

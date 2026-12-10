@@ -24,12 +24,12 @@ set "RC_STATUS=%ERRORLEVEL%"
 popd
 if not "%RC_STATUS%"=="0" exit /b 1
 pushd "%WORK%" || exit /b 1
-cl.exe /nologo /std:c++17 /W4 /EHsc /O2 /MT "%SRC%Loader.cpp" "%SRC%Cache.cpp" comdlg32.lib user32.lib /link /OUT:StartWoWWithLoginFix.exe Launcher.res
+cl.exe /nologo /std:c++17 /W4 /EHsc /O2 /MT "%SRC%Loader.cpp" "%SRC%Cache.cpp" "%SRC%RememberedLogin.cpp" comdlg32.lib user32.lib crypt32.lib credui.lib /link /OUT:LegionClientModsLauncher.exe Launcher.res
 if errorlevel 1 goto failed
-cl.exe /nologo /std:c++17 /W4 /EHsc /O2 /MT /DWOW_LOGIN_REPAIR /LD "%SRC%WowLoginProbe.cpp" "%SRC%WatcherRepair.cpp" "%SRC%CharacterLimit.cpp" user32.lib /link /OUT:WowLoginRepair.dll
+cl.exe /nologo /std:c++17 /W4 /EHsc /O2 /MT /DWOW_LOGIN_REPAIR /LD "%SRC%WowLoginProbe.cpp" "%SRC%WatcherRepair.cpp" "%SRC%CharacterLimit.cpp" "%SRC%LoginFill.cpp" "%SRC%RememberedLogin.cpp" user32.lib crypt32.lib credui.lib /link /OUT:LegionClientMods.dll
 if errorlevel 1 goto failed
-copy /Y "WowLoginRepair.dll" "%PACKAGE%\WowLoginRepair.dll" >nul || goto package_failed
-copy /Y "StartWoWWithLoginFix.exe" "%PACKAGE%\StartWoWWithLoginFix.exe" >nul || goto package_failed
+copy /Y "LegionClientMods.dll" "%PACKAGE%\LegionClientMods.dll" >nul || goto package_failed
+copy /Y "LegionClientModsLauncher.exe" "%PACKAGE%\LegionClientModsLauncher.exe" >nul || goto package_failed
 echo Built files in "%PACKAGE%"
 
 popd

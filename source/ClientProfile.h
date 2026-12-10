@@ -16,6 +16,13 @@ namespace WowLogin
         std::string_view Bytes;
     };
 
+    struct CameraUpdateProfile
+    {
+        std::uintptr_t FlagRead;
+        std::uintptr_t ReturnAddress;
+        std::uintptr_t DescriptorVtable;
+    };
+
     struct ClientProfile
     {
         unsigned Build;
@@ -24,6 +31,7 @@ namespace WowLogin
         std::uintptr_t CallbackThunk;
         std::uintptr_t ClearReadCallback;
         std::uintptr_t UnlinkWatcher;
+        CameraUpdateProfile CameraUpdate;
         Signature DownloaderGuards[7];
         Signature RepairGuards[10];
     };
@@ -35,6 +43,7 @@ namespace WowLogin
     {
         {
             26972, 0x1C7DEF8, 0x1C7DAC8, 0xD58180, 0xD50830, 0xD51D80,
+            { 0x8ECD29, 0x8EAE92, 0x132AF38 },
             {
                 { 0xD57192, "\x4C\x8D\x05\xE7\x0F\x00\x00\x48\x8B\xC8\xBA\x21\x4E\x00\x00" },
                 { 0x19656B, "\x48\x89\x05\x86\x79\xAE\x01" },
@@ -59,6 +68,7 @@ namespace WowLogin
         },
         {
             26365, 0x1C75EF8, 0x1C75AC8, 0xD47600, 0xD3FCE0, 0xD41200,
+            { 0x8DED19, 0x8DCE82, 0x1318F38 },
             {
                 { 0xD46612, "\x4C\x8D\x05\xE7\x0F\x00\x00\x48\x8B\xC8\xBA\x21\x4E\x00\x00" },
                 { 0x1889EB, "\x48\x89\x05\x06\xD5\xAE\x01" },

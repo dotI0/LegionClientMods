@@ -7,6 +7,7 @@
 #include <cwchar>
 #include "CharacterLimit.h"
 #include "ClientProfile.h"
+#include "LoginFill.h"
 
 namespace
 {
@@ -66,6 +67,8 @@ namespace
     std::uintptr_t ObservedGlueState = 0;
     ULONGLONG GlueObservedAt = 0;
     bool AppliedInGlue = false;
+    bool LimitEnabled = false;
+    bool LoginFillEnabled = false;
 
     bool ReadBytes(std::uintptr_t address, void* result, SIZE_T size)
     {
@@ -99,9 +102,11 @@ namespace
             ObservedGlueState = state;
             GlueObservedAt = now;
             AppliedInGlue = false;
+            if (LoginFillEnabled)
+                WowLogin::ResetLoginScreenWatch();
             return false;
         }
-        if (AppliedInGlue || now - GlueObservedAt < GlueSettleMs)
+        if ((AppliedInGlue && !LoginFillEnabled) || now - GlueObservedAt < GlueSettleMs)
             return false;
 
         // The window can pump messages while FrameScript is already executing.
@@ -109,7 +114,6 @@ namespace
         if (!ReadBytes(Image + Profile->ScriptDepth, &depth, sizeof(depth)) || depth)
             return false;
 
-        AppliedInGlue = true;
         return true;
     }
 
@@ -143,9 +147,17 @@ namespace
         std::uintptr_t state = 0;
         if (!ReadBytes(Image + Profile->LuaState, &state, sizeof(state)))
             state = 0;
-        // Apply once after a stable switch to GlueXML. The client refreshes its own character list.
         if (ReadyToApplyInGlue(state))
-            reinterpret_cast<ExecuteScript>(Image + Profile->Execute)(LimitScript, "JirokyCharacterLimit", nullptr);
+        {
+            if (LimitEnabled && !AppliedInGlue)
+            {
+                AppliedInGlue = true;
+                // The client handles its own character list refreshes.
+                reinterpret_cast<ExecuteScript>(Image + Profile->Execute)(LimitScript, "JirokyCharacterLimit", nullptr);
+            }
+            if (LoginFillEnabled)
+                WowLogin::FillRememberedLogin(state);
+        }
         SetLastError(savedError);
     }
 
@@ -187,7 +199,8 @@ namespace
     }
 }
 
-WowLogin::CharacterLimitResult WowLogin::EnableFiftyCharacterSlots(std::uintptr_t image, unsigned build, HMODULE module)
+WowLogin::CharacterLimitResult WowLogin::EnableGlueOptions(std::uintptr_t image, unsigned build, HMODULE module,
+    std::uintptr_t flags)
 {
     ScriptProfile const* selected = nullptr;
     for (ScriptProfile const& candidate : ScriptProfiles)
@@ -201,6 +214,12 @@ WowLogin::CharacterLimitResult WowLogin::EnableFiftyCharacterSlots(std::uintptr_
     if (Requested.exchange(true, std::memory_order_acq_rel))
         return CharacterLimitResult::AlreadyStarted;
 
+    LimitEnabled = (flags & FiftyCharactersOption) != 0;
+    bool const rememberPassword = (flags & RememberPasswordOption) != 0;
+    bool const passwordUnsupported = rememberPassword && !PrepareLoginFill(image, build);
+    if (passwordUnsupported && !LimitEnabled)
+        return CharacterLimitResult::PasswordUnsupported;
+    LoginFillEnabled = rememberPassword && !passwordUnsupported;
     Image = image;
     Profile = selected;
     ULONGLONG const windowDeadline = GetTickCount64() + 4000;
@@ -237,5 +256,8 @@ WowLogin::CharacterLimitResult WowLogin::EnableFiftyCharacterSlots(std::uintptr_
             UnhookWindowsHookEx(pending);
         return CharacterLimitResult::TimedOut;
     }
-    return SetupResult.load(std::memory_order_acquire);
+    auto const result = SetupResult.load(std::memory_order_acquire);
+    if (result == CharacterLimitResult::Active && passwordUnsupported)
+        return CharacterLimitResult::PasswordUnsupported;
+    return result;
 }

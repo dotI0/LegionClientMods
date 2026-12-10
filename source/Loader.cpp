@@ -13,13 +13,14 @@
 #include "Cache.h"
 #include "ClientProfile.h"
 #include "CharacterLimit.h"
+#include "RememberedLogin.h"
 
 static_assert(sizeof(void*) == 8, "Build with the x64 toolchain");
 
 namespace
 {
     wchar_t constexpr ClientName[] = L"Wow-64.exe";
-    wchar_t constexpr ProbeName[] = L"WowLoginRepair.dll";
+    wchar_t constexpr ProbeName[] = L"LegionClientMods.dll";
     constexpr ULONGLONG StartupWaitMs = 90000;
 
     struct Handle
@@ -241,7 +242,8 @@ namespace
         return nullptr;
     }
 
-    int StartProbe(HANDLE process, MODULEENTRY32W const& module, wchar_t const* path, bool log, bool fiftyCharacters)
+    int StartProbe(HANDLE process, MODULEENTRY32W const& module, wchar_t const* path, bool log, bool fiftyCharacters,
+        bool rememberPassword)
     {
         Log.Write(L"Repair DLL is loaded in WoW. Checking its entry point.");
         // The probe only installs its callback when the explicit entry point is invoked.
@@ -267,7 +269,8 @@ namespace
             return Fail(L"The loaded probe does not match this DLL; restart the test client");
 
         Log.Write(L"Activating the login fix.");
-        std::uintptr_t const flags = (log ? WowLogin::LogOption : 0) | (fiftyCharacters ? WowLogin::FiftyCharactersOption : 0);
+        std::uintptr_t const flags = (log ? WowLogin::LogOption : 0) |
+            (fiftyCharacters ? WowLogin::FiftyCharactersOption : 0) | (rememberPassword ? WowLogin::RememberPasswordOption : 0);
         void* const options = reinterpret_cast<void*>(flags);
         Handle start(CreateRemoteThread(process, nullptr, 0, reinterpret_cast<LPTHREAD_START_ROUTINE>(remote), options, 0, nullptr));
         if (!start)
@@ -277,9 +280,9 @@ namespace
         DWORD status = 0;
         if (!GetExitCodeThread(start.Value, &status))
             return Fail(L"Could not read the diagnostic status", GetLastError());
-        bool const characterLimitFailed = fiftyCharacters && status > WowLogin::CharacterLimitFailure &&
-            status <= (WowLogin::CharacterLimitFailure | static_cast<DWORD>(WowLogin::CharacterLimitResult::TimedOut));
-        if (status == 1 || characterLimitFailed)
+        bool const uiFailed = (fiftyCharacters || rememberPassword) && status > WowLogin::CharacterLimitFailure &&
+            status <= (WowLogin::CharacterLimitFailure | static_cast<DWORD>(WowLogin::CharacterLimitResult::PasswordUnsupported));
+        if (status == 1 || uiFailed)
         {
             if (log)
             {
@@ -291,32 +294,41 @@ namespace
             }
             else
                 std::wprintf(L"WoW login fix active. Logging disabled.\n");
-            if (fiftyCharacters)
+            if (uiFailed)
             {
-                if (characterLimitFailed)
+                auto const result = static_cast<WowLogin::CharacterLimitResult>(status & 0xFF);
+                if (result == WowLogin::CharacterLimitResult::PasswordUnsupported)
                 {
-                    auto const result = static_cast<WowLogin::CharacterLimitResult>(status & 0xFF);
+                    wchar_t const* warning = L"The saved-login UI signatures do not match this client. Enter the password in WoW.";
+                    Log.Write(warning);
+                    MessageBoxW(nullptr, warning, L"LegionClientMods", MB_OK | MB_ICONWARNING);
+                }
+                else
+                {
                     wchar_t const* detail = L"The client UI override could not be confirmed.";
                     switch (result)
                     {
-                        case WowLogin::CharacterLimitResult::Unsupported: detail = L"The character-limit code signatures do not match a supported profile."; break;
+                        case WowLogin::CharacterLimitResult::Unsupported: detail = L"The GlueXML code signatures do not match a supported profile."; break;
                         case WowLogin::CharacterLimitResult::NoWindow: detail = L"The client's main window could not be found."; break;
-                        case WowLogin::CharacterLimitResult::AlreadyStarted: detail = L"The character-limit override was already requested."; break;
+                        case WowLogin::CharacterLimitResult::AlreadyStarted: detail = L"The GlueXML options were already requested."; break;
                         case WowLogin::CharacterLimitResult::HookFailed: detail = L"The client UI-thread callback could not be installed."; break;
                         case WowLogin::CharacterLimitResult::PostFailed: detail = L"The startup message could not be sent to the client UI thread."; break;
                         case WowLogin::CharacterLimitResult::TimerFailed: detail = L"The client UI-thread timer could not be started."; break;
                         case WowLogin::CharacterLimitResult::TimedOut: detail = L"The client UI thread did not confirm startup in time."; break;
                         default: break;
                     }
-                    Log.Write(L"Login fix active, but the requested 50-character UI override did not start.");
+                    Log.Write(L"Login fix active, but the requested GlueXML options did not start.");
                     Log.Write(detail);
                     wchar_t message[512]{};
-                    swprintf_s(message, _countof(message), L"The login fix is active, but the requested 50-character UI override did not start.\n\n%ls\n\nClose WoW normally before retrying.", detail);
+                    swprintf_s(message, _countof(message), L"The login fix is active, but the requested GlueXML options did not start.\n\n%ls\n\nClose WoW normally before retrying.", detail);
                     MessageBoxW(nullptr, message, L"WoW Login Fix", MB_OK | MB_ICONWARNING);
                     return 1;
                 }
-                Log.Write(L"50-character GlueXML override installed on the client UI thread. The server must also allow 50 characters.");
             }
+            if (fiftyCharacters)
+                Log.Write(L"50-character GlueXML override installed on the client UI thread. The server must also allow 50 characters.");
+            if (rememberPassword && !uiFailed)
+                Log.Write(L"Saved login autofill armed for the GlueXML login screen.");
             return 0;
         }
         switch (status)
@@ -352,7 +364,7 @@ int wmain(int argc, wchar_t* argv[])
         return Fail(L"Could not resolve the launcher directory");
     std::wstring selection;
     bool log = false, high = false, clearCache = false, forwardOnly = false, fiftyCharacters = false;
-    bool missingClientPath = false;
+    bool missingClientPath = false, rememberPassword = false, forgetPassword = false;
     std::vector<wchar_t const*> gameArguments;
     for (int i = 1; i < argc; ++i)
     {
@@ -369,6 +381,10 @@ int wmain(int argc, wchar_t* argv[])
             clearCache = true;
         else if (std::wcscmp(option, L"-50-chars") == 0)
             fiftyCharacters = true;
+        else if (std::wcscmp(option, L"-remember-password") == 0)
+            rememberPassword = true;
+        else if (std::wcscmp(option, L"-forget-password") == 0)
+            forgetPassword = true;
         else if (std::wcscmp(option, L"--client") == 0)
         {
             if (++i == argc || !argv[i][0])
@@ -385,9 +401,11 @@ int wmain(int argc, wchar_t* argv[])
     Log.Write(L"Launcher started with -log.");
     if (missingClientPath)
         return Fail(L"--client requires a path to the WoW executable");
+    if (rememberPassword && forgetPassword)
+        return Fail(L"Choose either -remember-password or -forget-password");
     std::wstring const probePath = directory + ProbeName;
-    if (probePath.size() >= MAX_PATH || !IsFile(probePath))
-        return Fail(L"WowLoginRepair.dll must be next to the launcher");
+    if (!forgetPassword && (probePath.size() >= MAX_PATH || !IsFile(probePath)))
+        return Fail(L"LegionClientMods.dll must be next to the launcher");
 
     if (selection.empty())
     {
@@ -411,6 +429,31 @@ int wmain(int argc, wchar_t* argv[])
     std::wstring const gameDirectory = Parent(fullPath);
     if (gameDirectory.empty())
         return Fail(L"Could not resolve the WoW working directory");
+
+    if (forgetPassword)
+    {
+        if (DWORD const error = WowLogin::ForgetRememberedLogin(gameDirectory))
+            return Fail(L"Could not remove the encrypted WoW login file", error);
+        Log.Write(L"Saved login cleared for the selected client.");
+        return 0;
+    }
+
+    if (rememberPassword)
+    {
+        DWORD const error = WowLogin::PrepareRememberedLogin(gameDirectory);
+        if (error)
+        {
+            rememberPassword = false;
+            if (error != ERROR_CANCELLED)
+            {
+                wchar_t message[240]{};
+                swprintf_s(message, _countof(message),
+                    L"Could not prepare the encrypted WoW login (Windows error %lu). Enter the password in WoW.", error);
+                Log.Write(message);
+                MessageBoxW(nullptr, message, L"LegionClientMods", MB_OK | MB_ICONWARNING);
+            }
+        }
+    }
 
     std::wstring command = QuoteArgument(fullPath);
     for (wchar_t const* argument : gameArguments)
@@ -483,7 +526,7 @@ int wmain(int argc, wchar_t* argv[])
         {
             if (_wcsicmp(module.szExePath, probePath.c_str()) != 0)
                 return Fail(L"A different DLL with the same name is already loaded");
-            return StartProbe(process.Value, module, probePath.c_str(), log, fiftyCharacters);
+            return StartProbe(process.Value, module, probePath.c_str(), log, fiftyCharacters, rememberPassword);
         }
         if (_wcsicmp(module.szExePath, ownerPath) == 0 && rva < module.modBaseSize)
             remoteLoadLibrary = reinterpret_cast<LPTHREAD_START_ROUTINE>(reinterpret_cast<std::uintptr_t>(module.modBaseAddr) + rva);
@@ -527,7 +570,7 @@ int wmain(int argc, wchar_t* argv[])
     for (MODULEENTRY32W const& module : modules)
     {
         if (_wcsicmp(module.szExePath, probePath.c_str()) == 0)
-            return StartProbe(process.Value, module, probePath.c_str(), log, fiftyCharacters);
+            return StartProbe(process.Value, module, probePath.c_str(), log, fiftyCharacters, rememberPassword);
     }
     return Fail(L"The probe was not loaded; do not retry with elevated permissions");
 }
