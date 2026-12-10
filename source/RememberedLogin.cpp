@@ -3,6 +3,7 @@
 #include <dpapi.h>
 #include <cwchar>
 #include <cstring>
+#include <string_view>
 
 namespace
 {
@@ -42,10 +43,10 @@ namespace
             ch == '.' || ch == '-' || ch == ':' || ch == '[' || ch == ']';
     }
 
-    DWORD ReadPortal(std::wstring const& directory, wchar_t (&portal)[256])
+    DWORD ReadPortal(std::wstring const& configPath, wchar_t (&portal)[256])
     {
         std::string config;
-        if (DWORD const error = ReadFileContents(directory + L"WTF\\Config.wtf", MaxConfigSize, config))
+        if (DWORD const error = ReadFileContents(configPath, MaxConfigSize, config))
             return error;
 
         char const prefix[] = "SET portal \"";
@@ -74,6 +75,68 @@ namespace
             start = config.find_first_not_of("\r\n", lineEnd);
         }
         return ERROR_NOT_FOUND;
+    }
+
+    bool IsWtfFileName(wchar_t const* name)
+    {
+        std::wstring_view const file(name);
+        return file.size() > 4 && file.find_first_of(L"\\/:*?\"<>|") == std::wstring_view::npos &&
+            _wcsicmp(name + file.size() - 4, L".wtf") == 0;
+    }
+
+    DWORD ReadAlternatePortal(std::wstring const& wtfDirectory, wchar_t (&portal)[256])
+    {
+        WIN32_FIND_DATAW entry{};
+        HANDLE const search = FindFirstFileW((wtfDirectory + L"*.wtf").c_str(), &entry);
+        if (search == INVALID_HANDLE_VALUE)
+            return GetLastError();
+
+        wchar_t candidate[MAX_PATH]{};
+        DWORD error = ERROR_SUCCESS;
+        do
+        {
+            if ((entry.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) ||
+                !IsWtfFileName(entry.cFileName))
+                continue;
+            if (candidate[0])
+            {
+                error = ERROR_DUP_NAME;
+                break;
+            }
+            wcscpy_s(candidate, entry.cFileName);
+        } while (FindNextFileW(search, &entry));
+
+        DWORD const findError = GetLastError();
+        FindClose(search);
+        if (error)
+            return error;
+        if (findError != ERROR_NO_MORE_FILES)
+            return findError;
+        if (!candidate[0])
+            return ERROR_FILE_NOT_FOUND;
+        return ReadPortal(wtfDirectory + candidate, portal);
+    }
+
+    DWORD ReadClientPortal(std::wstring const& directory, std::vector<wchar_t const*> const& clientArguments,
+        wchar_t (&portal)[256])
+    {
+        wchar_t const* configName = nullptr;
+        for (std::size_t i = 0; i < clientArguments.size(); ++i)
+        {
+            if (_wcsicmp(clientArguments[i], L"-config") != 0)
+                continue;
+            if (++i == clientArguments.size() || !IsWtfFileName(clientArguments[i]))
+                return ERROR_INVALID_NAME;
+            if (configName && _wcsicmp(configName, clientArguments[i]) != 0)
+                return ERROR_DUP_NAME;
+            configName = clientArguments[i];
+        }
+
+        std::wstring const wtfDirectory = directory + L"WTF\\";
+        if (configName)
+            return ReadPortal(wtfDirectory + configName, portal);
+        DWORD const error = ReadPortal(wtfDirectory + L"Config.wtf", portal);
+        return error == ERROR_FILE_NOT_FOUND ? ReadAlternatePortal(wtfDirectory, portal) : error;
     }
 
     DWORD SaveLogin(std::wstring const& directory, WowLogin::RememberedLogin const& login)
@@ -152,10 +215,10 @@ DWORD WowLogin::ReadRememberedLogin(std::wstring const& directory, RememberedLog
     return ERROR_SUCCESS;
 }
 
-DWORD WowLogin::PrepareRememberedLogin(std::wstring const& directory)
+DWORD WowLogin::PrepareRememberedLogin(std::wstring const& directory, std::vector<wchar_t const*> const& clientArguments)
 {
     RememberedLogin login;
-    if (DWORD const error = ReadPortal(directory, login.Portal))
+    if (DWORD const error = ReadClientPortal(directory, clientArguments, login.Portal))
         return error;
     {
         RememberedLogin saved;

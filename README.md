@@ -1,4 +1,8 @@
-# Legion 7.3.5 client mods
+# LegionClientMods for WoW Legion 7.3.5
+
+Save your WoW Legion client password and fill it in automatically when you
+return to the login screen. On compatible servers, you can also enable up to
+50 characters per realm.
 
 > [!WARNING]
 > Windows Smart App Control must be disabled for this application to work properly.
@@ -64,8 +68,10 @@ No client executable, credentials, logs, or server files are included.
   described below.
   This option does not enable logging and is not passed to WoW.
 - `-remember-password`: Enable password autofill for the selected client. The
-  launcher asks for your WoW login when there is no saved login for the portal
-  in `WTF/Config.wtf`.
+  launcher asks for your WoW login when there is no saved login for the
+  configured portal.
+- `-config "filename.wtf"`: Select a config in the client's `WTF` folder. This
+  WoW argument also determines which file password autofill reads.
 - `-forget-password`: Delete the saved login for the selected client and exit.
 - `--client "path\to\Wow-64.exe"`: Select a client executable explicitly,
   including one with a different filename.
@@ -81,22 +87,32 @@ LegionClientModsLauncher.exe --client "D:\Games\Legion\Wow-Test.exe" -log -- -co
 LegionClientModsLauncher.exe -50-chars -log
 ```
 
-## Remember a password
+## Save your WoW Legion password
 
 Run `LegionClientModsLauncher.exe -remember-password` and enter your WoW account
 and password in the Windows prompt. The launcher writes `LegionClientMods.login`
-next to the selected client executable. That directory must be writable and its
-`WTF/Config.wtf` must specify a portal. Windows DPAPI protects the file under
-your Windows user account. Run with `-remember-password` on subsequent launches
-to fill the login screen when it appears, then click Log In yourself. It also
-fills the screen when you return from character selection or after a disconnect.
+next to the selected client executable. That directory must be writable.
+Password autofill reads the portal from `WTF/Config.wtf` by default. If that
+file is missing, it can use a single alternative `.wtf` file in the same folder.
+For clients with several configs, use `-config` to select the active one.
+
+```cmd
+LegionClientModsLauncher.exe -remember-password -config "My Legion.wtf"
+```
+
+If the launcher cannot read the portal, enter your password in WoW.
+
+Windows DPAPI protects the saved login under your Windows account. Run with
+`-remember-password` on subsequent launches to fill the login screen when it
+appears, then click Log In yourself. It also fills the screen when you return
+from character selection or after a disconnect.
 
 The portal must match and the account field must be empty or match the saved
 account. A filled password field takes precedence. To change the saved login,
 run with `-forget-password` and then start with `-remember-password` again.
 Keep the login file on the machine where you created it.
 
-## Optional 50-character mode
+## More than 16 characters per realm
 
 The login repair still supports both client builds listed above. The optional
 `-50-chars` extension supports **7.3.5.26972** and **7.3.5.26365**, with a

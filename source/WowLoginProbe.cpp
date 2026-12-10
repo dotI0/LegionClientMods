@@ -27,6 +27,7 @@ namespace
     constexpr wchar_t LogName[] = L"WowLoginRepair-%lu.log";
     constexpr char TraceName[] = "downloader watcher repair (callback, bounded retry)";
     constexpr ULONGLONG RepairRetryWindowMs = 25;
+    constexpr ULONGLONG CameraModeLogIntervalMs = 30000;
 #else
     constexpr wchar_t LogName[] = L"WowLoginProbe-%lu.log";
     constexpr char TraceName[] = "downloader/dispatcher probe v2";
@@ -74,6 +75,7 @@ namespace
     enum class CameraRecoveryStatus { Pending, Active, Unavailable };
     std::atomic<CameraRecoveryStatus> CameraRecovery{ CameraRecoveryStatus::Pending };
     std::atomic<unsigned> CameraFallbacks{ 0 };
+    std::atomic<unsigned> CameraModeFallbacks{ 0 };
 #endif
 
     bool ReadBytes(std::uintptr_t address, void* result, SIZE_T size)
@@ -90,26 +92,17 @@ namespace
     }
 
 #ifdef WOW_LOGIN_REPAIR
-    LONG CALLBACK RecoverCameraUpdate(EXCEPTION_POINTERS* info)
-    {
-        EXCEPTION_RECORD const& fault = *info->ExceptionRecord;
-        CONTEXT& context = *info->ContextRecord;
-        if (fault.ExceptionCode != EXCEPTION_ACCESS_VIOLATION ||
-            (fault.ExceptionFlags & EXCEPTION_NONCONTINUABLE) ||
-            fault.NumberParameters != 2 || fault.ExceptionInformation[0] != 0 ||
-            CameraRecovery.load(std::memory_order_acquire) != CameraRecoveryStatus::Active)
-            return EXCEPTION_CONTINUE_SEARCH;
+    constexpr std::uintptr_t CameraFlagsOffset = 0x24;
 
-        constexpr std::uintptr_t CameraFlagsOffset = 0x24;
+    bool RecoverCameraTransform(CONTEXT& context, std::uintptr_t address, WowLogin::CameraUpdateProfile const& camera)
+    {
         constexpr std::uintptr_t ParentMatrixOffset = 0x20;
         constexpr std::uintptr_t FallbackOffset = 0x31;
         constexpr DWORD64 OverrideFlag = 0x1000;
-        WowLogin::CameraUpdateProfile const& camera = ActiveProfile->CameraUpdate;
         std::uintptr_t const flagRead = ImageBase + camera.FlagRead;
-        if (context.Rip != flagRead || fault.ExceptionAddress != reinterpret_cast<void const*>(flagRead) ||
-            fault.ExceptionInformation[1] != context.Rax + CameraFlagsOffset || context.Rcx != OverrideFlag ||
+        if (context.Rip != flagRead || address != context.Rax + CameraFlagsOffset || context.Rcx != OverrideFlag ||
             static_cast<DWORD>(context.Rbp) != 0)
-            return EXCEPTION_CONTINUE_SEARCH;
+            return false;
 
         // Both builds test the camera override flag before using the parent transform.
         constexpr std::array<unsigned char, 19> FlagPath = {
@@ -134,7 +127,6 @@ namespace
         MEMORY_BASIC_INFORMATION output{};
         std::uintptr_t caller = 0, parent = 0;
         std::uintptr_t const fallback = flagRead + FallbackOffset;
-        DWORD const lastError = GetLastError();
         bool const matches = Read(context.Rsp, caller) && caller == ImageBase + camera.ReturnAddress &&
             Read(flagRead - 9, flagCode) && flagCode == FlagPath &&
             Read(fallback, fallbackCode) && fallbackCode == FallbackPath &&
@@ -144,14 +136,72 @@ namespace
             VirtualQuery(reinterpret_cast<void const*>(context.Rdx), &output, sizeof(output)) &&
             output.State == MEM_COMMIT && output.Protect == PAGE_READWRITE && output.RegionSize >= 0x70 &&
             context.Rdx - reinterpret_cast<std::uintptr_t>(output.BaseAddress) <= output.RegionSize - 0x70;
-        SetLastError(lastError);
         if (!matches)
-            return EXCEPTION_CONTINUE_SEARCH;
+            return false;
 
         // Resume at the original fallback with the verified parent matrix.
         context.Rax = parent;
         context.Rip = fallback;
-        CameraFallbacks.fetch_add(1, std::memory_order_relaxed);
+        return true;
+    }
+
+    bool RecoverCameraMode(CONTEXT& context, std::uintptr_t address, WowLogin::CameraUpdateProfile const& camera)
+    {
+        constexpr std::uintptr_t NextCamera = 0xA;
+        constexpr std::uintptr_t NextFlagRead = 0xF;
+        constexpr std::uintptr_t FinishMode = 0x1E;
+        constexpr std::uintptr_t SavedCallerOffset = 0x28;
+        constexpr DWORD64 ModeFlag = 0x100;
+        constexpr std::array<unsigned char, 41> ModePath = {
+            0xB8, 0x00, 0x01, 0x00, 0x00, 0x48, 0x85, 0xED, 0x74, 0x0A,
+            0x66, 0x85, 0x45, 0x24, 0x74, 0x04, 0xB3, 0x01, 0xEB, 0x14,
+            0x48, 0x85, 0xF6, 0x74, 0x0F, 0x66, 0x85, 0x46, 0x24, 0x0F,
+            0xB6, 0xDB, 0xB8, 0x01, 0x00, 0x00, 0x00, 0x0F, 0x45, 0xD8,
+            0xE8
+        };
+
+        std::uintptr_t const flagRead = ImageBase + camera.ModeFlagRead;
+        bool const firstCamera = context.Rip == flagRead;
+        if ((!firstCamera && context.Rip != flagRead + NextFlagRead) ||
+            context.Rax != ModeFlag || static_cast<BYTE>(context.Rbx) != 0)
+            return false;
+
+        std::uintptr_t const data = firstCamera ? context.Rbp : context.Rsi;
+        std::uintptr_t caller = 0;
+        std::array<unsigned char, ModePath.size()> modeCode;
+        if (!data || address != data + CameraFlagsOffset ||
+            !Read(context.Rsp + SavedCallerOffset, caller) || caller != ImageBase + camera.ModeReturnAddress ||
+            !Read(flagRead - 10, modeCode) || modeCode != ModePath)
+            return false;
+
+        // Use the client's missing-camera path. Only check the second camera if it points to different data.
+        context.Rip = flagRead + (firstCamera && context.Rbp != context.Rsi ? NextCamera : FinishMode);
+        return true;
+    }
+
+    LONG CALLBACK RecoverCameraUpdate(EXCEPTION_POINTERS* info)
+    {
+        EXCEPTION_RECORD const& fault = *info->ExceptionRecord;
+        CONTEXT& context = *info->ContextRecord;
+        if (fault.ExceptionCode != EXCEPTION_ACCESS_VIOLATION ||
+            (fault.ExceptionFlags & EXCEPTION_NONCONTINUABLE) ||
+            fault.NumberParameters != 2 || fault.ExceptionInformation[0] != 0 ||
+            fault.ExceptionAddress != reinterpret_cast<void const*>(context.Rip) ||
+            CameraRecovery.load(std::memory_order_acquire) != CameraRecoveryStatus::Active)
+            return EXCEPTION_CONTINUE_SEARCH;
+
+        WowLogin::CameraUpdateProfile const& camera = ActiveProfile->CameraUpdate;
+        DWORD const lastError = GetLastError();
+        bool const transform = RecoverCameraTransform(context, fault.ExceptionInformation[1], camera);
+        bool const mode = !transform && RecoverCameraMode(context, fault.ExceptionInformation[1], camera);
+        SetLastError(lastError);
+        if (transform)
+            CameraFallbacks.fetch_add(1, std::memory_order_relaxed);
+        else if (mode)
+            CameraModeFallbacks.fetch_add(1, std::memory_order_relaxed);
+        else
+            return EXCEPTION_CONTINUE_SEARCH;
+
         return EXCEPTION_CONTINUE_EXECUTION;
     }
 #endif
@@ -489,6 +539,7 @@ namespace
         ULONGLONG fastUntil = 0;
 #ifdef WOW_LOGIN_REPAIR
         bool cameraStatusLogged = false;
+        ULONGLONG nextCameraModeLog = 0;
 #endif
         while (Running.load(std::memory_order_relaxed) && out.Count < FileCapacity)
         {
@@ -509,6 +560,15 @@ namespace
             }
             if (unsigned const recoveries = CameraFallbacks.exchange(0, std::memory_order_relaxed))
                 out.Line("camera fallback tick=%llu count=%u\r\n", GetTickCount64(), recoveries);
+            ULONGLONG const cameraTick = GetTickCount64();
+            if (cameraTick >= nextCameraModeLog)
+            {
+                if (unsigned const recoveries = CameraModeFallbacks.exchange(0, std::memory_order_relaxed))
+                {
+                    out.Line("camera mode fallback tick=%llu count=%u\r\n", cameraTick, recoveries);
+                    nextCameraModeLog = cameraTick + CameraModeLogIntervalMs;
+                }
+            }
 #endif
             unsigned const dropped = Dropped.exchange(0, std::memory_order_relaxed);
             if (dropped)

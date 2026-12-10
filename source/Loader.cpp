@@ -440,15 +440,20 @@ int wmain(int argc, wchar_t* argv[])
 
     if (rememberPassword)
     {
-        DWORD const error = WowLogin::PrepareRememberedLogin(gameDirectory);
+        DWORD const error = WowLogin::PrepareRememberedLogin(gameDirectory, gameArguments);
         if (error)
         {
             rememberPassword = false;
             if (error != ERROR_CANCELLED)
             {
                 wchar_t message[240]{};
-                swprintf_s(message, _countof(message),
-                    L"Could not prepare the encrypted WoW login (Windows error %lu). Enter the password in WoW.", error);
+                if (error == ERROR_DUP_NAME)
+                    wcscpy_s(message, L"Multiple WTF config files were found or selected. Use -config <filename.wtf> to choose one, or enter the password in WoW.");
+                else if (error == ERROR_INVALID_NAME)
+                    wcscpy_s(message, L"Use -config <filename.wtf> with a file name from your client's WTF folder, or enter the password in WoW.");
+                else
+                    swprintf_s(message, _countof(message),
+                        L"Could not prepare the encrypted WoW login (Windows error %lu). Enter the password in WoW.", error);
                 Log.Write(message);
                 MessageBoxW(nullptr, message, L"LegionClientMods", MB_OK | MB_ICONWARNING);
             }

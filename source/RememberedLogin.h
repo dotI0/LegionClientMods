@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <wincred.h>
 #include <string>
+#include <vector>
 
 namespace WowLogin
 {
@@ -25,6 +26,6 @@ namespace WowLogin
     };
 
     DWORD ReadRememberedLogin(std::wstring const& directory, RememberedLogin& login);
-    DWORD PrepareRememberedLogin(std::wstring const& directory);
+    DWORD PrepareRememberedLogin(std::wstring const& directory, std::vector<wchar_t const*> const& clientArguments);
     DWORD ForgetRememberedLogin(std::wstring const& directory);
 }
