@@ -1,8 +1,8 @@
 # LegionClientMods for WoW Legion 7.3.5
 
-Save your WoW Legion client password and fill it in automatically when you
-return to the login screen. On compatible servers, you can also enable up to
-50 characters per realm.
+LegionClientMods includes a [login fix](#login-fix) for a hang when entering the
+world. It can also autofill your saved password on the login screen and enable
+up to 50 characters per realm on compatible servers.
 
 > [!WARNING]
 > Windows Smart App Control must be disabled for this application to work properly.
@@ -18,13 +18,17 @@ return to the login screen. On compatible servers, you can also enable up to
 > [!CAUTION]
 > **Antivirus detections**
 >
-> This launcher intentionally injects the included fix DLL into `Wow-64.exe` and patches the running client to fix the login issue. These techniques are also used by malware, which can cause antivirus software to flag the launcher.
+> This launcher intentionally injects the included fix DLL into `Wow-64.exe` and patches the running client to fix the world-entry hang. These techniques are also used by malware, which can cause antivirus software to flag the launcher.
 >
 > If your antivirus blocks it, you may need to add an exception for the launcher and fix DLL. Only allow files from a source you trust. Do not disable your antivirus or exclude your entire game folder.
 >
 > DLL injection is intentional here and does not, by itself, mean the application is malware. The complete source code is available in this repository. If you do not trust the provided binaries, you are welcome to review the code and build the application yourself.
 
-The repair supports only these Windows x64 Legion clients:
+## Login fix
+
+If the loading bar stalls just before it fills when you click **Enter World**,
+start WoW through `LegionClientModsLauncher.exe`. The launcher enables the fix
+automatically on these Windows x64 Legion clients:
 
 - **7.3.5.26972**: tested in-game.
 - **7.3.5.26365**: tested in-game.
